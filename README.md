@@ -27,10 +27,8 @@ Compile  100%  90/90  in 3s
 
 ## Install
 
-There is no release yet. This takes the newest commit on `main`:
-
 ```sh
-blood pkg add github:satyakwok/progress_bar --branch main --caps Clock,Stdio,Tty
+blood pkg add github:satyakwok/progress_bar@v0.1.0 --caps Clock,Stdio,Tty
 ```
 
 The library needs three capabilities: the clock, standard error, and the size
