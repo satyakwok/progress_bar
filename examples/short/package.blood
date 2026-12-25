@@ -1,0 +1,11 @@
+/// The short example of the README.
+Package {
+    name: "short"
+    version: "0.1.0"
+    entry: "short.main"
+    caps: [.Clock, .Stdio, .Tty]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "progress_bar", source: .Path { path: "../.." }, caps: [.Clock, .Stdio, .Tty] }
+    ]
+}

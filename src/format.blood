@@ -1,0 +1,83 @@
+namespace progress_bar
+
+/// Amount of bytes in steps of 1000, rounded down: `999 B`, `4.2 MB`, `31 GB`.
+pub fn format_bytes(n: u64) -> str {
+    if n < 1000 { return "$n B" }
+    let names = ["kB", "MB", "GB", "TB", "PB", "EB"]
+    let step: u64 = 1000
+    let at: u64 = 0
+    while n / step >= 1000 {
+        step *= 1000
+        at += 1
+    }
+    let whole = n / step
+    if whole >= 10 { return "$whole ${names[at]}" }
+    let tenth = n % step / (step / 10)
+    "$whole.$tenth ${names[at]}"
+}
+
+/// Whole seconds as `5s`, `3m 05s` or `2h 07m`.
+pub fn format_duration(secs: u64) -> str {
+    if secs < 60 { return "${secs}s" }
+    if secs < 3600 { return "${secs / 60}m ${two(secs % 60)}s" }
+    "${secs / 3600}h ${two(secs % 3600 / 60)}m"
+}
+
+priv fn two(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+priv fn amount_text(n: u64, unit: Unit) -> str {
+    match unit { .Count => "$n", .Bytes => format_bytes(n) }
+}
+
+/// `per_sec` as `3.1/s`, `42/s` or `3.1 MB/s`.
+priv fn rate_text(per_sec: f64, unit: Unit) -> str {
+    let tenths = whole(per_sec * 10.0 + 0.5)
+    if tenths < 100 {
+        let n = "${tenths / 10}.${tenths % 10}"
+        return match unit { .Count => "$n/s", .Bytes => "$n B/s" }
+    }
+    "${amount_text(whole(per_sec + 0.5), unit)}/s"
+}
+
+/// `x` without its fraction. Held under the largest `u64`, where a
+/// conversion would trap.
+priv fn whole(x: f64) -> u64 {
+    if x < 0.0 { return 0 }
+    if x > 1.8e19 { return 18000000000000000000 }
+    x.to_u64()
+}
+
+/// `label` with every control character (C0, DEL, C1) as a space, so a file
+/// name cannot move the cursor or change colours.
+priv fn clean_label(label: str) -> str {
+    let out = ""
+    for c in label.chars() {
+        if c < 0x20 || (c >= 0x7F && c <= 0x9F) { out.push(" ") } else { out.push_char(c) }
+    }
+    out
+}
+
+/// The start of `text` that fits in `cells` terminal cells.
+priv fn fit(text: str, cells: u64) -> str {
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.next_grapheme(text, at)
+        if std.text.str_width(text[0..next]) > cells { break }
+        at = next
+    }
+    text[0..at].clone()
+}
+
+priv fn push_spaces(mut out: str, n: u64) {
+    for _ in 0..n { out.push(" ") }
+}
+
+priv fn sat_sub(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0 }
+}
+
+priv fn sat_add(a: u64, b: u64) -> u64 {
+    if a > std.u64.MAX - b { std.u64.MAX } else { a + b }
+}

@@ -1,0 +1,79 @@
+namespace progress_bar
+
+/// A terminal of this size.
+layer Window(rows: u16, cols: u16): std.sys.Tty {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } {
+        std.sys.Winsize { rows, cols, x_pixels: 0, y_pixels: 0 }
+    }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTTY, "")
+    }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOTTY, "")
+    }
+}
+
+/// A terminal whose standard error always fails. `std.sys.Stdio.BrokenPipe`
+/// breaks standard output only.
+layer BrokenErr: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } { () }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.EPIPE, "<stderr>")
+    }
+    fn eprintln(_s: str) { () }
+    fn is_tty(_fd: i32) -> bool { true }
+}
+
+fn wait(ms: i64) needs { std.sys.Clock.TestControl } {
+    std.sys.Clock.Test.advance(std.time.millis(ms))
+}
+
+/// Standard error so far. No failure to pass on, so tests can call it while
+/// a bar is open.
+fn errors() -> str needs { std.sys.Stdio.CaptureControl } {
+    std.sys.Stdio.Capture.stderr_text() ?? "not UTF-8"
+}
+
+fn count(text: str, part: str) -> u64 {
+    text.split(part).len() - 1
+}
+
+/// What a terminal shows after `text`. Knows only the escapes this library
+/// writes, and that each line is written from its start.
+fn shown(text: str) -> str {
+    let rows: Vec<str> = [""]
+    let at: u64 = 0
+    let rest = text.clone()
+    while !rest.is_empty() {
+        let used: u64 = 1
+        if rest.starts_with("\x1b[?7l") || rest.starts_with("\x1b[?7h") {
+            used = 5
+        } else if rest.starts_with("\x1b[J") {
+            rows.truncate(at)
+            rows.push("")
+            used = 3
+        } else if rest.starts_with("\x1b[K") {
+            used = 3
+        } else if rest.starts_with("\x1b[") {
+            let end = rest.find("A") ?? 0
+            at -= std.text.parse_u64(rest[2..end]) ?? 0
+            used = end + 1
+        } else if rest.starts_with("\n") {
+            at += 1
+            if at == rows.len() { rows.push("") }
+        } else if !rest.starts_with("\r") {
+            let end = rest.len()
+            for stop in ["\x1b", "\n", "\r"] {
+                let n = rest.find(stop) ?? end
+                if n < end { end = n }
+            }
+            rows[at] = rest[0..end].clone()
+            used = end
+        }
+        rest = rest[used..rest.len()].clone()
+    }
+    let out = ""
+    for r in rows { out.push("$r\n") }
+    out
+}

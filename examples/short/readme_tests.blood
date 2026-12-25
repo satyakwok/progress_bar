@@ -1,0 +1,11 @@
+namespace short
+
+// Keeps the README honest. Run from the repository root.
+
+test "README shows the short example as it is" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        let source = std.sys.Fs.read_text("examples/short/main.blood")?
+        assert readme.contains("```blood\n$source```")
+    }
+}

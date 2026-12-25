@@ -1,0 +1,45 @@
+namespace progress_bar
+
+test "format_bytes goes in steps of 1000 and rounds down" {
+    assert format_bytes(0) == "0 B"
+    assert format_bytes(999) == "999 B"
+    assert format_bytes(1000) == "1.0 kB"
+    assert format_bytes(4299999) == "4.2 MB"
+    assert format_bytes(9999999) == "9.9 MB"
+    assert format_bytes(10000000) == "10 MB"
+    assert format_bytes(999999999) == "999 MB"
+    assert format_bytes(31000000000) == "31 GB"
+    assert format_bytes(std.u64.MAX) == "18 EB"
+}
+
+test "format_duration has three shapes" {
+    assert format_duration(0) == "0s"
+    assert format_duration(5) == "5s"
+    assert format_duration(60) == "1m 00s"
+    assert format_duration(185) == "3m 05s"
+    assert format_duration(3599) == "59m 59s"
+    assert format_duration(7620) == "2h 07m"
+}
+
+test "rate_text shows one decimal under 10" {
+    assert rate_text(0.0, .Count) == "0.0/s"
+    assert rate_text(3.14, .Count) == "3.1/s"
+    assert rate_text(9.94, .Count) == "9.9/s"
+    assert rate_text(9.96, .Count) == "10/s"
+    assert rate_text(42.4, .Count) == "42/s"
+    assert rate_text(3.14, .Bytes) == "3.1 B/s"
+    assert rate_text(3100000.0, .Bytes) == "3.1 MB/s"
+    assert rate_text(1.0e30, .Bytes) == "18 EB/s"
+}
+
+test "control characters in a label become spaces" {
+    assert clean_label("a\x1b[2J\n\r\tb\u{7f}\u{9b}c\u{0}") == "a [2J   b  c "
+    assert clean_label("\u{e9}\u{65e5}") == "\u{e9}\u{65e5}"
+}
+
+test "fit cuts by cells and never inside a character" {
+    assert fit("abc", 2) == "ab"
+    assert fit("\u{65e5}\u{672c}", 3) == "\u{65e5}"
+    assert fit("\u{65e5}\u{672c}", 4) == "\u{65e5}\u{672c}"
+    assert fit("abc", 0) == ""
+}

@@ -1,0 +1,9 @@
+/// `progress_bar`: progress bars and spinners on standard error.
+/// Pure Blood, no FFI, no unsafe, no dependencies.
+Package {
+    name: "progress_bar"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Clock, .Stdio, .Tty]
+    test_caps: [.Scheduler]
+}

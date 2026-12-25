@@ -1,0 +1,10 @@
+/// A download, a spinner, and three tasks that share one group of bars.
+Package {
+    name: "demo"
+    version: "0.1.0"
+    entry: "demo.main"
+    caps: [.Clock, .Scheduler, .Stdio, .Tty]
+    deps: [
+        Dep { name: "progress_bar", source: .Path { path: "../.." }, caps: [.Clock, .Stdio, .Tty] }
+    ]
+}

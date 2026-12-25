@@ -1,0 +1,169 @@
+namespace progress_bar
+
+/// At most one draw in this time.
+priv const DRAW_GAP: u64 = SECOND / 10
+
+@derive(Copy, Eq)
+priv enum Mode {
+    /// A terminal: lines are drawn over and over.
+    Live
+    /// A file or a pipe: one line per bar when it ends.
+    Plain
+    /// Only `print` writes.
+    Off
+    /// Standard error failed. Nothing is written any more.
+    Broken
+}
+
+/// What `Bar` and `Bars` share: the lines, and what is on the terminal now.
+priv struct Screen {
+    mode: Mode
+    rows: u64
+    width: u64
+    items: Vec<Item>
+    /// Lines on the terminal. The cursor is at the start of the row below.
+    shown: u64 = 0
+    drawn_at: Option<u64> = .None
+    turn: u64 = 0
+}
+
+priv fn screen_start(draw: Draw) -> Screen needs { std.sys.Stdio, std.sys.Tty } {
+    let s = Screen { mode: .Off, rows: 24, width: 79, items: [] }
+    if draw == .Never { return s }
+    s.mode = .Plain
+    if !std.sys.Stdio.is_tty(2) { return s }
+    s.mode = .Live
+    let stderr = std.os.from_raw(2)
+    let size = try std.sys.Tty.winsize(stderr)
+    let _ = std.os.into_raw(move stderr)
+    if size is .Ok(w) {
+        // Some terminals say 0 when they do not know.
+        if w.rows > 0 { s.rows = w.rows.to_u64() }
+        if w.cols > 0 { s.width = w.cols.to_u64() - 1 }
+    }
+    s
+}
+
+/// Writes in one call. After a failure nothing is written any more. The
+/// call that blocks SIGPIPE is used, or a closed pipe would end the program.
+priv fn screen_write(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    if text.is_empty() || s.mode == .Broken { return }
+    let done = try std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str(text))
+    if done is .Err(_) { s.mode = .Broken }
+}
+
+priv fn screen_add_item(mut s: Screen, move item: Item, now: u64) -> u64 needs { std.sys.Stdio } {
+    s.items.push(move item)
+    screen_draw_soon(mut s, now)
+    s.items.len() - 1
+}
+
+/// Changes item `at` unless it has ended, then draws if it is time.
+priv fn screen_change(mut s: Screen, at: u64, now: u64, edit: (mut Item) -> ()) needs { std.sys.Stdio } {
+    if at >= s.items.len() || s.items[at].ended is .Some(_) { return }
+    edit(mut s.items[at])
+    screen_draw_soon(mut s, now)
+}
+
+priv fn screen_end(mut s: Screen, at: u64, now: u64) needs { std.sys.Stdio } {
+    if at >= s.items.len() || s.items[at].ended is .Some(_) { return }
+    s.items[at].ended = .Some(now)
+    if s.mode == .Plain {
+        let line = item_plain(s.items[at], now)
+        line.push("\n")
+        screen_write(mut s, line)
+    }
+    screen_draw_soon(mut s, now)
+}
+
+priv fn screen_tick(mut s: Screen, now: u64) needs { std.sys.Stdio } {
+    for i in mut s.items {
+        if i.ended is .None { item_sample(mut i, now) }
+    }
+    screen_draw_soon(mut s, now)
+}
+
+priv fn screen_draw_soon(mut s: Screen, now: u64) needs { std.sys.Stdio } {
+    if s.mode != .Live { return }
+    if s.drawn_at is .Some(last) && sat_sub(now, last) < DRAW_GAP { return }
+    screen_draw(mut s, "", now)
+}
+
+/// Goes to the first drawn line. Turn wrap off first: a window made narrower
+/// after the start then cuts a line instead of breaking it in two.
+priv fn screen_home(s: Screen) -> str {
+    let out = "\x1b[?7l\r"
+    if s.shown > 0 { out.push("\x1b[${s.shown}A") }
+    out
+}
+
+/// Draws all lines in one write, with `above` over them.
+priv fn screen_draw(mut s: Screen, above: str, now: u64) needs { std.sys.Stdio } {
+    let picked = screen_pick(s)
+    if picked.is_empty() && s.shown == 0 && above.is_empty() { return }
+    let out = screen_home(s)
+    if !above.is_empty() { out.push("\x1b[J\x1b[?7h$above\x1b[?7l") }
+    let column = screen_label_column(s, picked)
+    for at in picked {
+        out.push(item_line(s.items[at], now, s.width, column, s.turn))
+        out.push("\x1b[K\n")
+    }
+    out.push("\x1b[J\x1b[?7h")
+    screen_write(mut s, out)
+    s.shown = picked.len()
+    s.drawn_at = .Some(now)
+    s.turn += 1
+}
+
+/// The items to draw, in order. They must fit in the rows, with one left for
+/// the cursor. Running ones go before ended ones.
+priv fn screen_pick(s: Screen) -> Vec<u64> {
+    let room = s.rows - 1
+    let running: u64 = 0
+    for i in s.items {
+        if i.ended is .None { running += 1 }
+    }
+    let ended = sat_sub(room, running)
+    let out: Vec<u64> = []
+    for at in 0..s.items.len() {
+        if out.len() == room { break }
+        if s.items[at].ended is .Some(_) {
+            if ended == 0 { continue }
+            ended -= 1
+        }
+        out.push(at)
+    }
+    out
+}
+
+/// Room for the longest label, so gauges stand below each other. At most a
+/// third of the line.
+priv fn screen_label_column(s: Screen, picked: Vec<u64>) -> u64 {
+    let most: u64 = 0
+    for at in picked {
+        let cells = std.text.str_width(s.items[at].label)
+        if cells > most { most = cells }
+    }
+    if most > s.width / 3 { s.width / 3 } else { most }
+}
+
+priv fn screen_print(mut s: Screen, text: str, now: u64) needs { std.sys.Stdio } {
+    if s.mode == .Live { screen_draw(mut s, "$text\n", now) } else { screen_write(mut s, "$text\n") }
+}
+
+/// Ends every line and leaves them on the terminal.
+priv fn screen_finish(mut s: Screen, now: u64) needs { std.sys.Stdio } {
+    let plain = ""
+    for i in mut s.items {
+        if i.ended is .Some(_) { continue }
+        i.ended = .Some(now)
+        if s.mode == .Plain { plain.push("${item_plain(i, now)}\n") }
+    }
+    if s.mode == .Live { screen_draw(mut s, "", now) } else { screen_write(mut s, plain) }
+}
+
+/// Takes the lines off the terminal.
+priv fn screen_clear(mut s: Screen) needs { std.sys.Stdio } {
+    if s.mode != .Live || s.shown == 0 { return }
+    screen_write(mut s, "${screen_home(s)}\x1b[J\x1b[?7h")
+}

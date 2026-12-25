@@ -1,0 +1,204 @@
+namespace progress_bar
+
+priv const SECOND: u64 = 1000000000
+
+/// The rate looks back about this long.
+priv const RATE_WINDOW: u64 = 10 * SECOND
+
+/// Samples are this far apart, so the window holds about 40 of them however
+/// often `add` is called.
+priv const SAMPLE_GAP: u64 = SECOND / 4
+
+/// With less than this to look at, a rate would jump around.
+priv const RATE_LEAST: u64 = SECOND
+
+priv const GAUGE_MOST: u64 = 28
+priv const GAUGE_LEAST: u64 = 10
+priv const GAUGE_TINY: u64 = 5
+
+@derive(Copy)
+priv struct Sample { at: u64, done: u64 }
+
+/// One bar or spinner. A spinner has no total.
+priv struct Item {
+    label: str
+    unit: Unit
+    total: Option<u64>
+    done: u64 = 0
+    started: u64
+    ended: Option<u64> = .None
+    samples: Vec<Sample>
+}
+
+priv fn item_new(label: str, unit: Unit, total: Option<u64>, now: u64) -> Item {
+    Item { label: clean_label(label), unit, total, started: now, samples: [Sample { at: now, done: 0 }] }
+}
+
+priv fn item_set(mut i: Item, done: u64, now: u64) {
+    if done < i.done {
+        i.samples.clear()
+        i.samples.push(Sample { at: now, done })
+    }
+    i.done = done
+    item_sample(mut i, now)
+}
+
+/// Keeps one sample from before the window, so the rate covers all of it.
+/// Called on every tick too: that is what makes the rate fall when no work
+/// is done.
+priv fn item_sample(mut i: Item, now: u64) {
+    let last = i.samples[i.samples.len() - 1]
+    if sat_sub(now, last.at) < SAMPLE_GAP { return }
+    i.samples.push(Sample { at: now, done: i.done })
+    let old: u64 = 0
+    while old + 1 < i.samples.len() && sat_sub(now, i.samples[old + 1].at) >= RATE_WINDOW { old += 1 }
+    if old > 0 { i.samples = i.samples[old..i.samples.len()].to_vec() }
+}
+
+priv fn item_rate(i: Item, now: u64) -> Option<f64> {
+    let first = i.samples[0]
+    let time = sat_sub(now, first.at)
+    if time < RATE_LEAST { return .None }
+    .Some(sat_sub(i.done, first.done).to_f64() * 1.0e9 / time.to_f64())
+}
+
+/// `done` of `total` in `parts`. All parts only when the work is complete.
+priv fn share(done: u64, total: u64, parts: u64) -> u64 {
+    if done >= total { return parts }
+    let n = if total <= std.u64.MAX / parts { done * parts / total } else { done / (total / parts) }
+    if n < parts { n } else { parts - 1 }
+}
+
+priv fn percent(done: u64, total: u64) -> str {
+    let out = ""
+    let n = share(done, total, 100)
+    if n < 100 { out.push(" ") }
+    if n < 10 { out.push(" ") }
+    out.push("$n%")
+    out
+}
+
+priv fn gauge(done: u64, total: u64, cells: u64) -> str {
+    let full = share(done, total, cells)
+    let out = "["
+    for n in 0..cells {
+        out.push(if n >= full { " " } else if n + 1 == full && full < cells { ">" } else { "=" })
+    }
+    out.push("]")
+    out
+}
+
+/// A part of the line and the room to keep for it. The room is steady while
+/// the text is not, so the gauge does not change size all the time.
+priv struct Piece { text: str, room: u64 }
+
+priv fn piece(move text: str, least: u64) -> Piece {
+    let cells = text.len()
+    Piece { text, room: if cells > least { cells } else { least } }
+}
+
+priv fn item_amount(i: Item) -> str {
+    let done = amount_text(i.done, i.unit)
+    if i.total is .Some(t) { return "$done/${amount_text(t, i.unit)}" }
+    done
+}
+
+priv fn item_elapsed(i: Item, now: u64) -> str {
+    format_duration(sat_sub(i.ended ?? now, i.started) / SECOND)
+}
+
+/// What stands right of the percent, the least important last.
+priv fn item_pieces(i: Item, now: u64) -> Vec<Piece> {
+    let amount = item_amount(i)
+    let room: u64 = match (i.total, i.unit) {
+        (.Some(t), .Count) => 2 * amount_text(t, .Count).len() + 1,
+        (.Some(t), .Bytes) => 6 + 1 + amount_text(t, .Bytes).len(),
+        _ => 0,
+    }
+    let out: Vec<Piece> = [piece(move amount, room)]
+    if i.ended is .Some(_) {
+        out.push(piece("in ${item_elapsed(i, now)}", 0))
+        return out
+    }
+    let rate = item_rate(i, now)
+    if rate is .Some(r) { out.push(piece(rate_text(r, i.unit), 8)) }
+    let .Some(total) = i.total else {
+        out.push(piece(item_elapsed(i, now), 0))
+        return out
+    }
+    if rate is .Some(r) && r > 0.0 && i.done < total {
+        // A hair less, so that a time that is whole but for rounding stays whole.
+        let left = (total - i.done).to_f64() / r - 1.0e-6
+        let secs = whole(left)
+        if secs.to_f64() < left { secs += 1 }
+        out.push(piece("${format_duration(secs)} left", 12))
+    }
+    out
+}
+
+/// The line on a terminal, at most `width` cells. `column` is the room for
+/// the label, `turn` picks the spinner's shape. In a narrow window parts go
+/// from the right, then the gauge, then the label. The percent stays.
+priv fn item_line(i: Item, now: u64, width: u64, column: u64, turn: u64) -> str {
+    let pieces = item_pieces(i, now)
+    let lead = if column == 0 { 0 } else { column + 2 }
+    let head = if i.total is .Some(_) { 4 } else { 1 }
+    let used = lead + head
+    let keep: u64 = 0
+    let bar: u64 = 0
+    if i.total is .Some(_) {
+        keep = pieces.len()
+        loop {
+            let need = used
+            for n in 0..keep { need += 2 + pieces[n].room }
+            let least = if keep == 0 { GAUGE_TINY } else { GAUGE_LEAST }
+            // The gauge comes with two brackets and two spaces.
+            if need + 4 + least <= width {
+                bar = if width - need - 4 > GAUGE_MOST { GAUGE_MOST } else { width - need - 4 }
+                break
+            }
+            if keep == 0 { break }
+            keep -= 1
+        }
+    } else {
+        let need = used
+        for p in pieces {
+            if need + 2 + p.room > width { break }
+            need += 2 + p.room
+            keep += 1
+        }
+    }
+    let out = ""
+    let space = sat_sub(width, head + 2)
+    let cells = if column > space { space } else { column }
+    if cells > 0 {
+        let label = fit(i.label, cells)
+        let used_cells = std.text.str_width(label)
+        out.push(label)
+        push_spaces(mut out, cells - used_cells + 2)
+    }
+    if i.total is .Some(t) {
+        if bar > 0 {
+            out.push(gauge(i.done, t, bar))
+            out.push("  ")
+        }
+        out.push(percent(i.done, t))
+    } else {
+        let shapes = ["|", "/", "-", "\\"]
+        out.push(if i.ended is .Some(_) { " " } else { shapes[turn % 4] })
+    }
+    for n in 0..keep {
+        out.push("  ")
+        out.push(pieces[n].text)
+    }
+    fit(out, width)
+}
+
+/// The line written once where there is no terminal.
+priv fn item_plain(i: Item, now: u64) -> str {
+    let out = ""
+    if !i.label.is_empty() { out.push("${i.label}  ") }
+    if i.total is .Some(t) { out.push("${share(i.done, t, 100)}%  ") }
+    out.push("${item_amount(i)}  in ${item_elapsed(i, now)}")
+    out
+}

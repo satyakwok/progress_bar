@@ -1,0 +1,54 @@
+namespace demo
+
+/// Nothing is really downloaded: `sleep` stands in for the work.
+fn download() needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } {
+    let bar = progress_bar.Bar.start(50000000, label: "Download", unit: .Bytes)
+    defer bar.finish()
+    for n in 0..100 {
+        pause(40)
+        bar.add(500000)
+        if n == 49 { bar.print("Halfway there") }
+    }
+}
+
+fn search() needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } {
+    let bar = progress_bar.Bar.spinner(label: "Search")
+    defer bar.finish()
+    for _ in 0..60 {
+        pause(40)
+        bar.add(7)
+    }
+}
+
+@derive(Copy)
+struct Job { line: progress_bar.Line, steps: u64, ms: i64 }
+
+/// Each task takes the lock only to report, not while it works.
+fn build() needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } {
+    let bars = progress_bar.Bars.start()
+    let jobs = [
+        Job { line: bars.bar(60, label: "Parse"), steps: 60, ms: 30 },
+        Job { line: bars.bar(90, label: "Compile"), steps: 90, ms: 40 },
+        Job { line: bars.bar(40, label: "Link"), steps: 40, ms: 70 },
+    ]
+    let shared = std.sync.Mutex.new(move bars)
+    std.tasks.par_for(jobs) { job =>
+        for _ in 0..job.steps {
+            pause(job.ms)
+            shared.with { mut b => b.add(job.line, 1) }
+        }
+        shared.with { mut b => b.end(job.line) }
+    }
+    let done = std.sync.Mutex.into_inner(move shared)
+    done.finish()
+}
+
+priv fn pause(ms: i64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(ms))
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } {
+    download()
+    search()
+    provide { std.tasks.PoolTasks } { build() }
+}

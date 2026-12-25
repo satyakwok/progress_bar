@@ -1,0 +1,147 @@
+namespace progress_bar
+
+/// One progress bar or spinner. Every `Bar` must end with `finish` or
+/// `clear`, the compiler checks it: write `defer bar.finish()`.
+pub linear struct Bar { priv screen: Screen }
+
+/// Starts a bar for `total` steps or bytes.
+pub fn Bar.start(total: u64, options: BarOptions = BarOptions {}) -> Bar
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } {
+    open(.Some(total), options)
+}
+
+/// Starts a spinner, for work with no known end.
+pub fn Bar.spinner(options: BarOptions = BarOptions {}) -> Bar
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } {
+    open(.None, options)
+}
+
+priv fn open(total: Option<u64>, options: BarOptions) -> Bar
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Tty } {
+    let now = std.sys.Clock.now()
+    let screen = screen_start(options.draw)
+    let _ = screen_add_item(mut screen, item_new(options.label, options.unit, total, now), now)
+    Bar { screen }
+}
+
+/// Adds `n` to what is done.
+pub fn Bar.add(mut b: Bar, n: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    b.set(sat_add(b.done(), n))
+}
+
+/// Sets what is done. It may go back.
+pub fn Bar.set(mut b: Bar, done: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    screen_change(mut b.screen, 0, now) { mut i => item_set(mut i, done, now) }
+}
+
+/// Draws again if it is time. Call it while waiting, so the times and the
+/// spinner move.
+pub fn Bar.tick(mut b: Bar) needs { std.sys.Clock, std.sys.Stdio } {
+    screen_tick(mut b.screen, std.sys.Clock.now())
+}
+
+/// Sets the total. A spinner becomes a bar.
+pub fn Bar.set_total(mut b: Bar, n: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    screen_change(mut b.screen, 0, std.sys.Clock.now()) { mut i => i.total = .Some(n) }
+}
+
+pub fn Bar.set_label(mut b: Bar, s: str) needs { std.sys.Clock, std.sys.Stdio } {
+    screen_change(mut b.screen, 0, std.sys.Clock.now()) { mut i => i.label = clean_label(s) }
+}
+
+/// What is done so far.
+pub fn Bar.done(b: Bar) -> u64 {
+    b.screen.items[0].done
+}
+
+/// Writes `text` and a line end above the bar.
+pub fn Bar.print(mut b: Bar, text: str) needs { std.sys.Clock, std.sys.Stdio } {
+    screen_print(mut b.screen, text, std.sys.Clock.now())
+}
+
+/// Ends the bar and leaves it with its real numbers.
+pub fn Bar.finish(move b: Bar) needs { std.sys.Clock, std.sys.Stdio } {
+    let Bar { screen } = move b
+    screen_finish(mut screen, std.sys.Clock.now())
+}
+
+/// Ends the bar and takes it off the terminal.
+pub fn Bar.clear(move b: Bar) needs { std.sys.Stdio } {
+    let Bar { screen } = move b
+    screen_clear(mut screen)
+}
+
+/// Several bars and spinners below each other. Must end with `finish` or
+/// `clear`, like `Bar`. Tasks can share it in a `std.sync.Mutex`.
+pub linear struct Bars { priv screen: Screen }
+
+/// One line of the `Bars` that made it.
+@derive(Copy)
+pub struct Line { priv index: u64 }
+
+pub fn Bars.start(draw: Draw = .Auto) -> Bars needs { std.sys.Stdio, std.sys.Tty } {
+    Bars { screen: screen_start(draw) }
+}
+
+/// Adds a bar for `total` steps or bytes.
+pub fn Bars.bar(mut b: Bars, total: u64, options: LineOptions = LineOptions {}) -> Line
+    needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    Line { index: screen_add_item(mut b.screen, item_new(options.label, options.unit, .Some(total), now), now) }
+}
+
+/// Adds a spinner.
+pub fn Bars.spinner(mut b: Bars, options: LineOptions = LineOptions {}) -> Line
+    needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    Line { index: screen_add_item(mut b.screen, item_new(options.label, options.unit, .None, now), now) }
+}
+
+/// Adds `n` to what is done on `line`. A line that has ended does not change.
+pub fn Bars.add(mut b: Bars, line: Line, n: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    screen_change(mut b.screen, line.index, now) { mut i => item_set(mut i, sat_add(i.done, n), now) }
+}
+
+/// Sets what is done on `line`. It may go back.
+pub fn Bars.set(mut b: Bars, line: Line, done: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    screen_change(mut b.screen, line.index, now) { mut i => item_set(mut i, done, now) }
+}
+
+/// Sets the total of `line`. A spinner becomes a bar.
+pub fn Bars.set_total(mut b: Bars, line: Line, n: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    screen_change(mut b.screen, line.index, std.sys.Clock.now()) { mut i => i.total = .Some(n) }
+}
+
+pub fn Bars.set_label(mut b: Bars, line: Line, s: str) needs { std.sys.Clock, std.sys.Stdio } {
+    screen_change(mut b.screen, line.index, std.sys.Clock.now()) { mut i => i.label = clean_label(s) }
+}
+
+/// Ends `line`: its time stops. Ending it twice does nothing.
+pub fn Bars.end(mut b: Bars, line: Line) needs { std.sys.Clock, std.sys.Stdio } {
+    screen_end(mut b.screen, line.index, std.sys.Clock.now())
+}
+
+/// Draws again if it is time. Call it while waiting.
+pub fn Bars.tick(mut b: Bars) needs { std.sys.Clock, std.sys.Stdio } {
+    screen_tick(mut b.screen, std.sys.Clock.now())
+}
+
+/// Writes `text` and a line end above the lines.
+pub fn Bars.print(mut b: Bars, text: str) needs { std.sys.Clock, std.sys.Stdio } {
+    screen_print(mut b.screen, text, std.sys.Clock.now())
+}
+
+/// Ends every line and leaves them with their real numbers.
+pub fn Bars.finish(move b: Bars) needs { std.sys.Clock, std.sys.Stdio } {
+    let Bars { screen } = move b
+    screen_finish(mut screen, std.sys.Clock.now())
+}
+
+/// Ends every line and takes them off the terminal.
+pub fn Bars.clear(move b: Bars) needs { std.sys.Stdio } {
+    let Bars { screen } = move b
+    screen_clear(mut screen)
+}

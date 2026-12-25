@@ -1,0 +1,217 @@
+namespace progress_bar
+
+test "a bar on a terminal ends with its real numbers, also at 40%" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 90) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let bar = Bar.start(50, label: "Copy")
+        bar.add(5)
+        wait(2000)
+        bar.set(20)
+        assert bar.done() == 20
+        bar.finish()
+        let out = errors()
+        assert shown(out) == "Copy  [==========>                 ]   40%  20/50  in 2s\n\n"
+        assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
+    }
+}
+
+test "each draw is one frame with wrap off and on again" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 40) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let bar = Bar.start(2)
+        assert errors() == "\x1b[?7l\r[                          ]    0%  0/2\x1b[K\n\x1b[J\x1b[?7h"
+        std.sys.Stdio.Capture.clear_stderr()
+        wait(100)
+        bar.add(1)
+        assert errors().starts_with("\x1b[?7l\r\x1b[1A[============>")
+        bar.clear()
+    }
+}
+
+test "at most one draw in 100 ms" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 90) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let bar = Bar.start(1000)
+        for _ in 0..1000 {
+            wait(1)
+            bar.add(1)
+        }
+        let out = errors()
+        assert count(out, "\x1b[?7l") == 11
+        bar.finish()
+    }
+}
+
+test "without a terminal there is one plain line and no escape" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 90) } {
+        let bar = Bar.start(50, label: "Copy")
+        for _ in 0..50 {
+            wait(200)
+            bar.add(1)
+        }
+        bar.print("note")
+        bar.finish()
+        assert errors() == "note\nCopy  100%  50/50  in 10s\n"
+    }
+}
+
+test "Never writes only what print is given" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 90) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let bar = Bar.start(50, label: "Copy", draw: .Never)
+        wait(200)
+        bar.add(50)
+        bar.print("note")
+        bar.finish()
+        let bars = Bars.start(.Never)
+        let line = bars.spinner(label: "Search")
+        bars.end(line)
+        bars.finish()
+        assert errors() == "note\n"
+    }
+}
+
+test "clear leaves nothing on a terminal or in a file" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 90) } {
+        let plain = Bar.start(50)
+        plain.clear()
+        assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+        std.sys.Stdio.Capture.set_tty(true)
+        let bars = Bars.start()
+        let _ = bars.bar(5)
+        wait(100)
+        let _ = bars.spinner()
+        bars.clear()
+        assert shown(errors()) == "\n"
+    }
+}
+
+test "print goes above the lines" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 60) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let bars = Bars.start()
+        let a = bars.bar(2, label: "a")
+        let b = bars.bar(2, label: "long")
+        bars.print("one\ntwo")
+        bars.add(a, 1)
+        bars.print("three")
+        bars.end(a)
+        bars.set(b, 2)
+        bars.finish()
+        let out = shown(errors())
+        assert out == "one\ntwo\nthree\na     [=============>              ]   50%  1/2  in 0s\nlong  [============================]  100%  2/2  in 0s\n\n"
+    }
+}
+
+test "ending a line twice prints it once, and it does not change after" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 90) } {
+        let bars = Bars.start()
+        let line = bars.bar(3, label: "a")
+        bars.add(line, 3)
+        bars.end(line)
+        wait(5000)
+        bars.end(line)
+        bars.add(line, 1)
+        bars.finish()
+        assert errors() == "a  100%  3/3  in 0s\n"
+    }
+}
+
+test "more bars than rows: running ones show, and the last row stays free" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(4, 60) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let bars = Bars.start()
+        let lines: Vec<Line> = []
+        for n in 0..6 { lines.push(bars.bar(9, label: "b$n")) }
+        for n in 0..4 { bars.end(lines[n]) }
+        std.sys.Stdio.Capture.clear_stderr()
+        wait(100)
+        bars.tick()
+        let out = errors()
+        assert count(out, "\n") == 3
+        assert out.contains("b0") && out.contains("b4") && out.contains("b5")
+        assert !out.contains("b1")
+        bars.finish()
+        let last = errors()
+        assert count(last, "\n") == 6
+    }
+}
+
+test "a broken standard error stops the drawing, not the program" {
+    provide { BrokenErr, std.sys.Clock.Test, Window(24, 90) } {
+        let bar = Bar.start(3, label: "Copy")
+        wait(200)
+        bar.add(1)
+        bar.print("note")
+        assert bar.done() == 1
+        assert bar.screen.mode == .Broken
+        bar.finish()
+    }
+    provide { std.sys.Stdio.BrokenPipe, std.sys.Clock.Test, Window(24, 90) } {
+        let bar = Bar.start(3, label: "Copy")
+        bar.add(3)
+        assert bar.done() == 3
+        bar.finish()
+    }
+}
+
+test "a label cannot write escapes or lines" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 90) } {
+        let bar = Bar.start(1, label: "a\x1b[2J\nb")
+        bar.set_label("c\x1b]0;x\x07\nd")
+        bar.finish()
+        assert errors() == "c ]0;x  d  0%  0/1  in 0s\n"
+    }
+}
+
+test "a spinner turns, counts, and can become a bar" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 60) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let bar = Bar.spinner(label: "Search")
+        assert shown(errors()) == "Search  |  0  0s\n\n"
+        wait(2000)
+        bar.add(84)
+        assert shown(errors()) == "Search  /  84  42/s  2s\n\n"
+        wait(100)
+        bar.set_total(168)
+        assert shown(errors()).contains("50%  84/168")
+        bar.clear()
+    }
+}
+
+test "a terminal that does not know its size gets 80 by 24" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(0, 0) } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let bars = Bars.start()
+        assert bars.screen.width == 79 && bars.screen.rows == 24
+        bars.finish()
+        assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+    }
+}
+
+test "add stops at the largest number" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 90) } {
+        let bar = Bar.start(10, draw: .Never)
+        bar.add(std.u64.MAX)
+        bar.add(5)
+        assert bar.done() == std.u64.MAX
+        bar.finish()
+    }
+}
+
+test "tasks can share bars in a mutex" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, Window(24, 90), std.tasks.PoolTasks } {
+        let bars = Bars.start()
+        let lines = [bars.bar(100, label: "a"), bars.bar(100, label: "b"), bars.bar(100, label: "c")]
+        let shared = std.sync.Mutex.new(move bars)
+        std.tasks.par_for(lines) { line =>
+            for _ in 0..100 { shared.with { mut b => b.add(line, 1) } }
+            shared.with { mut b => b.end(line) }
+        }
+        let back = std.sync.Mutex.into_inner(move shared)
+        back.finish()
+        let out = errors()
+        assert count(out, "100%  100/100") == 3
+        assert count(out, "\n") == 3
+    }
+}

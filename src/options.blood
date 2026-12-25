@@ -1,0 +1,21 @@
+namespace progress_bar
+
+/// How amounts are written: `50` or `50 MB`.
+@derive(Copy, Eq, Show)
+pub enum Unit { Count, Bytes }
+
+/// `Auto` draws on a terminal and writes one plain line per bar elsewhere.
+/// `Never` writes nothing but `print` text.
+@derive(Copy, Eq, Show)
+pub enum Draw { Auto, Never }
+
+pub struct BarOptions {
+    pub label: str = ""
+    pub unit: Unit = .Count
+    pub draw: Draw = .Auto
+}
+
+pub struct LineOptions {
+    pub label: str = ""
+    pub unit: Unit = .Count
+}

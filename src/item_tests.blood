@@ -1,0 +1,100 @@
+namespace progress_bar
+
+fn at_second(n: u64) -> u64 { n * SECOND }
+
+test "line and plain line are exactly as documented" {
+    let i = item_new("Copy", .Bytes, .Some(50000000), 0)
+    item_set(mut i, 31000000, at_second(10))
+    assert item_line(i, at_second(10), 89, 4, 0) == "Copy  [================>           ]   62%  31 MB/50 MB  3.1 MB/s  7s left"
+    let p = item_new("Copy", .Count, .Some(50), 0)
+    item_set(mut p, 50, at_second(10))
+    p.ended = .Some(at_second(10))
+    assert item_plain(p, at_second(10)) == "Copy  100%  50/50  in 10s"
+}
+
+test "every line fits its width and keeps the percent" {
+    let labels = ["", "Copy", "a label that is much longer than any window should have to show, and then some more of it, to the end of it all", "\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{30e9}\u{30d9}\u{30eb}\u{3092}\u{8868}\u{793a}\u{3059}\u{308b}"]
+    let totals: Vec<Option<u64>> = [.None, .Some(0), .Some(1), .Some(50000000), .Some(std.u64.MAX)]
+    let dones: Vec<u64> = [0, 1, 31000000, std.u64.MAX]
+    let units: Vec<Unit> = [.Count, .Bytes]
+    for label in labels {
+        for total in totals {
+            for done in dones {
+                for unit in units {
+                    let i = item_new(label, unit, total, 0)
+                    item_set(mut i, done, at_second(3))
+                    for ended in [false, true] {
+                        i.ended = if ended { .Some(at_second(3)) } else { .None }
+                        for cols in 20..131 {
+                            let width = cols - 1
+                            let long = std.text.str_width(i.label)
+                            let column = if long > width / 3 { width / 3 } else { long }
+                            let line = item_line(i, at_second(3), width, column, 1)
+                            assert std.text.str_width(line) <= width
+                            assert total is .None || line.contains("%")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "parts go from the right as the window gets narrow" {
+    let i = item_new("Copy", .Bytes, .Some(50000000), 0)
+    item_set(mut i, 31000000, at_second(10))
+    assert item_line(i, at_second(10), 60, 4, 0) == "Copy  [============>         ]   62%  31 MB/50 MB  3.1 MB/s"
+    assert item_line(i, at_second(10), 44, 4, 0) == "Copy  [========>       ]   62%  31 MB/50 MB"
+    assert item_line(i, at_second(10), 30, 4, 0) == "Copy  [========>       ]   62%"
+    assert item_line(i, at_second(10), 14, 4, 0) == "Copy   62%"
+}
+
+test "100% shows only when all is done, and always for a total of 0" {
+    let i = item_new("", .Count, .Some(std.u64.MAX), 0)
+    item_set(mut i, std.u64.MAX - 1, 1)
+    assert item_plain(i, 0).starts_with("99%")
+    item_set(mut i, std.u64.MAX, 1)
+    assert item_plain(i, 0).starts_with("100%")
+    assert item_plain(item_new("", .Count, .Some(0), 0), 0) == "100%  0/0  in 0s"
+    let more = item_new("", .Count, .Some(50), 0)
+    item_set(mut more, 60, 1)
+    assert item_plain(more, 0) == "100%  60/50  in 0s"
+}
+
+test "the rate falls when work stops" {
+    let i = item_new("", .Count, .Some(1000), 0)
+    for s in 1..21 { item_set(mut i, s * 10, at_second(s)) }
+    let before = item_rate(i, at_second(20)) ?? 0.0
+    assert before > 9.9 && before < 10.1
+    for s in 21..26 { item_sample(mut i, at_second(s)) }
+    let half = item_rate(i, at_second(25)) ?? 0.0
+    assert half > 4.0 && half < 6.0
+    for s in 26..41 { item_sample(mut i, at_second(s)) }
+    assert item_rate(i, at_second(40)) == .Some(0.0)
+    assert !item_line(i, at_second(40), 100, 0, 0).contains("left")
+}
+
+test "going back starts the rate again" {
+    let i = item_new("", .Count, .Some(1000), 0)
+    item_set(mut i, 500, at_second(5))
+    assert item_rate(i, at_second(5)) is .Some(_)
+    item_set(mut i, 100, at_second(6))
+    assert item_rate(i, at_second(6)) is .None
+    item_set(mut i, 120, at_second(8))
+    assert item_rate(i, at_second(8)) == .Some(10.0)
+}
+
+test "samples stay few however often add is called" {
+    let i = item_new("", .Count, .None, 0)
+    for n in 0..100000 { item_set(mut i, n, n * 1000000) }
+    assert i.samples.len() < 45
+}
+
+test "time left rounds up" {
+    let i = item_new("", .Count, .Some(100), 0)
+    item_set(mut i, 30, at_second(10))
+    // 70 left at 3 per second is 23.3 seconds.
+    assert item_line(i, at_second(10), 100, 0, 0).ends_with("24s left")
+    item_set(mut i, 50, at_second(10))
+    assert item_line(i, at_second(10), 100, 0, 0).ends_with("10s left")
+}
